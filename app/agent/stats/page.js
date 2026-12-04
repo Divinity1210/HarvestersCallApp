@@ -9,19 +9,19 @@ import AIResultsPanel from '@/components/AIResultsPanel';
 import styles from './stats.module.css';
 
 function StatsContent() {
-  const { profile, isSuperAdmin } = useAuth();
+  const { profile, isAdmin } = useAuth();
   const searchParams = useSearchParams();
   const initialCampaignId = searchParams.get('campaignId') || '';
 
-  // Mode: for super admin default to 'campaign', for regular admins and volunteers 'personal'
-  const [activeTab, setActiveTab] = useState(isSuperAdmin ? 'campaign' : 'personal');
+  // Mode: for admins & super admins default to 'campaign', for volunteers 'personal'
+  const [activeTab, setActiveTab] = useState(isAdmin ? 'campaign' : 'personal');
 
-  // When isSuperAdmin finishes loading / resolves from auth hook, update activeTab if needed
+  // When isAdmin finishes loading / resolves from auth hook, update activeTab if needed
   useEffect(() => {
-    if (isSuperAdmin && !searchParams.get('tab')) {
+    if (isAdmin && !searchParams.get('tab')) {
       setActiveTab('campaign');
     }
-  }, [isSuperAdmin]);
+  }, [isAdmin]);
 
   // Campaign responses state
   const [campaignsList, setCampaignsList] = useState([]);
@@ -54,7 +54,7 @@ function StatsContent() {
 
   // 1. Fetch campaigns list for campaign switcher
   useEffect(() => {
-    if (!isSuperAdmin) return;
+    if (!isAdmin) return;
     const loadCampaigns = async () => {
       try {
         const res = await fetch('/api/campaigns');
@@ -71,13 +71,13 @@ function StatsContent() {
       }
     };
     loadCampaigns();
-  }, [isSuperAdmin]);
+  }, [isAdmin]);
 
   // 2. Fetch campaign responses when campaign or filter is selected
   useEffect(() => {
-    if (!isSuperAdmin || activeTab !== 'campaign') return;
+    if (!isAdmin || activeTab !== 'campaign') return;
     fetchCampaignResponses(selectedCampaignId, feedbackFilter);
-  }, [isSuperAdmin, activeTab, selectedCampaignId, feedbackFilter]);
+  }, [isAdmin, activeTab, selectedCampaignId, feedbackFilter]);
 
   const fetchCampaignResponses = async (campId, filter = 'all') => {
     setCampaignLoading(true);
@@ -110,10 +110,10 @@ function StatsContent() {
   // 3. Fetch personal agent stats
   useEffect(() => {
     if (!profile?.id) return;
-    if (!isSuperAdmin || activeTab === 'personal') {
+    if (!isAdmin || activeTab === 'personal') {
       fetchPersonalStats();
     }
-  }, [profile?.id, period, activeTab, isSuperAdmin]);
+  }, [profile?.id, period, activeTab, isAdmin]);
 
   const fetchPersonalStats = async () => {
     setPersonalLoading(true);
@@ -224,12 +224,12 @@ function StatsContent() {
       <div className={styles.header}>
         <div>
           <h1 className={styles.title}>
-            {isSuperAdmin && activeTab === 'campaign'
+            {isAdmin && activeTab === 'campaign'
               ? '📊 Campaign Feedback & Responses'
               : '📊 My Performance'}
           </h1>
           <p className={styles.subtitle}>
-            {isSuperAdmin && activeTab === 'campaign'
+            {isAdmin && activeTab === 'campaign'
               ? 'Real-time AI metrics, attendee question breakdowns, and recorded testimonies'
               : `${profile?.full_name || 'Agent'} — Personal stats and call history`}
           </p>
@@ -237,14 +237,14 @@ function StatsContent() {
 
         <div className={styles.headerActions}>
           <a href="/agent" className="btn btn-ghost">← Workspace</a>
-          {isSuperAdmin && (
+          {isAdmin && (
             <a href="/admin/campaigns" className="btn btn-ghost">📋 Campaigns</a>
           )}
         </div>
       </div>
 
       {/* ===== Admin View Switcher (Campaign Responses vs Personal) ===== */}
-      {isSuperAdmin && (
+      {isAdmin && (
         <div className={styles.viewSwitcher}>
           <button
             className={`${styles.viewTabBtn} ${activeTab === 'campaign' ? styles.viewTabBtnActive : ''}`}
@@ -262,9 +262,9 @@ function StatsContent() {
       )}
 
       {/* ======================================================== */}
-      {/* 1. CAMPAIGN RESPONSES & AI FEEDBACK VIEW (SUPER ADMIN)   */}
+      {/* 1. CAMPAIGN RESPONSES & AI FEEDBACK VIEW (ADMINS)        */}
       {/* ======================================================== */}
-      {isSuperAdmin && activeTab === 'campaign' ? (
+      {isAdmin && activeTab === 'campaign' ? (
         <div>
           {/* Campaign Selector & Quick Export Bar */}
           <div className={`glass-card ${styles.campaignControlsBar}`}>

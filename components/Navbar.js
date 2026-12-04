@@ -62,7 +62,7 @@ export default function Navbar() {
               📞 Workspace
             </a>
             <a href="/agent/stats" className={`${styles.navLink} ${isActive('/agent/stats') ? styles.navLinkActive : ''}`}>
-              📊 {isSuperAdmin ? 'Stats' : 'My Stats'}
+              📊 {isAdmin ? 'Stats' : 'My Stats'}
             </a>
             {(isAdmin || canImpersonate) && (
               <>

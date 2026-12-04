@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { query } from '@/lib/db';
-import { getSessionUser } from '@/lib/auth';
+import { getSessionUser, isAdminRole } from '@/lib/auth';
 
 /**
  * GET /api/export/volunteers?campaignId=xxx
@@ -9,8 +9,8 @@ import { getSessionUser } from '@/lib/auth';
 export async function GET(request) {
   try {
     const session = await getSessionUser();
-    if (!session || session.role !== 'super_admin') {
-      return NextResponse.json({ error: 'Unauthorized. Super Admin access required.' }, { status: 403 });
+    if (!session || !isAdminRole(session.role)) {
+      return NextResponse.json({ error: 'Unauthorized. Admin access required.' }, { status: 403 });
     }
 
     const { searchParams } = new URL(request.url);
@@ -47,8 +47,8 @@ export async function GET(request) {
             ELSE '[]'::jsonb
           END
         ) AS elem(val)
-        WHERE (elem.val ILIKE '%volunteer%' OR elem.val ILIKE '%serve%')
-          AND elem.val ILIKE '%yes%'
+        WHERE elem.val ~* '\\m(volunteer|volunteering|volunteered|serve|serving)\\M'
+          AND elem.val ~* '\\myes\\M'
       )
       AND ($1::uuid IS NULL OR c.campaign_id = $1::uuid)
       ORDER BY c.initiated_at DESC

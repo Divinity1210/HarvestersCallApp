@@ -1,7 +1,21 @@
 import { NextResponse } from 'next/server';
 import { query } from '@/lib/db';
-import { getSessionUser } from '@/lib/auth';
+import { getSessionUser, isAdminRole } from '@/lib/auth';
 import { parseNextSteps, splitValue } from '@/lib/nextSteps';
+
+const ATTEND_SQL_REGEX = "\\m(attend|attending|worship with us|join us|join our|coming|be joining)\\M";
+const ATTEND_FALLBACK_SQL_REGEX = "\\m(register|registered|ticket|tickets|coming)\\M";
+const ATTEND_EXCLUDE_SQL_REGEX = "\\m(bus|transport|transportation|sms|text message|volunteer|volunteering|volunteered|serve|serving)\\M";
+const VOLUNTEER_SQL_REGEX = "\\m(volunteer|volunteering|volunteered|serve|serving)\\M";
+const TRANSPORT_SQL_REGEX = "\\m(bus|transport|transportation)\\M";
+const YES_SQL_REGEX = "\\myes\\M";
+
+const ATTEND_JS_RE = /\b(attend|attending|worship with us|join us|join our|coming|be joining)\b/i;
+const ATTEND_FALLBACK_JS_RE = /\b(register|registered|ticket|tickets|coming)\b/i;
+const ATTEND_EXCLUDE_JS_RE = /\b(bus|transport|transportation|sms|text message|volunteer|volunteering|volunteered|serve|serving)\b/i;
+const VOLUNTEER_JS_RE = /\b(volunteer|volunteering|volunteered|serve|serving)\b/i;
+const TRANSPORT_JS_RE = /\b(bus|transport|transportation)\b/i;
+const YES_JS_RE = /\byes\b/i;
 
 /**
  * GET /api/admin/campaign-responses?campaignId=xxx
@@ -11,8 +25,8 @@ import { parseNextSteps, splitValue } from '@/lib/nextSteps';
 export async function GET(request) {
   try {
     const session = await getSessionUser();
-    if (!session || session.role !== 'super_admin') {
-      return NextResponse.json({ error: 'Unauthorized. Super Admin access required.' }, { status: 403 });
+    if (!session || !isAdminRole(session.role)) {
+      return NextResponse.json({ error: 'Unauthorized. Admin access required.' }, { status: 403 });
     }
 
     const { searchParams } = new URL(request.url);
@@ -70,31 +84,19 @@ export async function GET(request) {
     `, [campaignId]);
 
     const answerCounts = {};
-    let totalYesAttending = 0;
-    let totalYesVolunteer = 0;
-    let totalYesTransport = 0;
     let totalSMSSent = 0;
 
     const hasExplicitAttendQuestion = groups.some(
-      g => g.type === 'question' && g.label.toLowerCase().includes('attend')
+      g => g.type === 'question' && ATTEND_JS_RE.test(g.label) && !ATTEND_EXCLUDE_JS_RE.test(g.label)
     );
 
     answerRows.forEach(r => {
       const val = r.answer;
       answerCounts[val] = r.count;
-      
+
       const lower = val.toLowerCase();
       if (lower.includes('sms')) {
         totalSMSSent += r.count;
-      }
-      if (hasExplicitAttendQuestion && lower.includes('attend') && lower.includes('yes')) {
-        totalYesAttending += r.count;
-      }
-      if ((lower.includes('volunteer') || lower.includes('serv')) && lower.includes('yes')) {
-        totalYesVolunteer += r.count;
-      }
-      if ((lower.includes('bus') || lower.includes('transport')) && lower.includes('yes')) {
-        totalYesTransport += r.count;
       }
     });
 
@@ -108,23 +110,59 @@ export async function GET(request) {
       END
     `;
 
-    // For confirmation campaigns without an explicit "attend" question (e.g. "Have you registered?" / "Have you gotten your entry tickets?"),
-    // count distinct calls with a Yes confirmation so they aren't double-counted or shown as 0.
-    if (!hasExplicitAttendQuestion) {
-      const confirmedFallbackRes = await query(`
-        SELECT COUNT(*)::int as count
-        FROM qa_results qa
-        JOIN calls c ON c.id = qa.call_id
-        WHERE c.campaign_id = $1
-          AND EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(${effectiveNextStepsExpr}) AS elem(val)
-            WHERE (elem.val ILIKE '%register%' OR elem.val ILIKE '%ticket%' OR elem.val ILIKE '%coming%')
-              AND elem.val ILIKE '%yes%'
-          )
-      `, [campaignId]);
-      totalYesAttending = confirmedFallbackRes[0]?.count || 0;
-    }
+    const attendSqlCondition = hasExplicitAttendQuestion
+      ? `
+        EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements_text(${effectiveNextStepsExpr}) AS elem(val)
+          WHERE elem.val ~* '${ATTEND_SQL_REGEX}'
+            AND elem.val !~* '${ATTEND_EXCLUDE_SQL_REGEX}'
+            AND elem.val ~* '${YES_SQL_REGEX}'
+        )
+      `
+      : `
+        EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements_text(${effectiveNextStepsExpr}) AS elem(val)
+          WHERE elem.val ~* '${ATTEND_FALLBACK_SQL_REGEX}'
+            AND elem.val !~* '${ATTEND_EXCLUDE_SQL_REGEX}'
+            AND elem.val ~* '${YES_SQL_REGEX}'
+        )
+      `;
+
+    const volunteerSqlCondition = `
+      EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements_text(${effectiveNextStepsExpr}) AS elem(val)
+        WHERE elem.val ~* '${VOLUNTEER_SQL_REGEX}'
+          AND elem.val ~* '${YES_SQL_REGEX}'
+      )
+    `;
+
+    const transportSqlCondition = `
+      EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements_text(${effectiveNextStepsExpr}) AS elem(val)
+        WHERE elem.val ~* '${TRANSPORT_SQL_REGEX}'
+          AND elem.val ~* '${YES_SQL_REGEX}'
+      )
+    `;
+
+    // Count distinct calls per KPI using the exact same SQL predicates as the roster filters
+    // so KPI card counts always match the roster 1-to-1 and never double-count multi-question campaigns.
+    const kpiCountRes = await query(`
+      SELECT
+        COUNT(DISTINCT c.id) FILTER (WHERE ${attendSqlCondition})::int as attend_count,
+        COUNT(DISTINCT c.id) FILTER (WHERE ${volunteerSqlCondition})::int as volunteer_count,
+        COUNT(DISTINCT c.id) FILTER (WHERE ${transportSqlCondition})::int as transport_count
+      FROM qa_results qa
+      JOIN calls c ON c.id = qa.call_id
+      WHERE c.campaign_id = $1
+    `, [campaignId]);
+
+    const totalYesAttending = kpiCountRes[0]?.attend_count || 0;
+    const totalYesVolunteer = kpiCountRes[0]?.volunteer_count || 0;
+    const totalYesTransport = kpiCountRes[0]?.transport_count || 0;
 
     // 3. Structure into questions & actions
     const questions = [];
@@ -195,41 +233,11 @@ export async function GET(request) {
     `;
 
     if (filter === 'volunteers') {
-      feedbackCondition = `
-        EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements_text(${effectiveNextStepsExpr}) AS elem(val)
-          WHERE (elem.val ILIKE '%volunteer%' OR elem.val ILIKE '%serv%')
-            AND elem.val ILIKE '%yes%'
-        )
-      `;
+      feedbackCondition = volunteerSqlCondition;
     } else if (filter === 'attending') {
-      feedbackCondition = hasExplicitAttendQuestion
-        ? `
-          EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(${effectiveNextStepsExpr}) AS elem(val)
-            WHERE elem.val ILIKE '%attend%'
-              AND elem.val ILIKE '%yes%'
-          )
-        `
-        : `
-          EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(${effectiveNextStepsExpr}) AS elem(val)
-            WHERE (elem.val ILIKE '%register%' OR elem.val ILIKE '%ticket%' OR elem.val ILIKE '%coming%')
-              AND elem.val ILIKE '%yes%'
-          )
-        `;
+      feedbackCondition = attendSqlCondition;
     } else if (filter === 'transport') {
-      feedbackCondition = `
-        EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements_text(${effectiveNextStepsExpr}) AS elem(val)
-          WHERE (elem.val ILIKE '%bus%' OR elem.val ILIKE '%transport%')
-            AND elem.val ILIKE '%yes%'
-        )
-      `;
+      feedbackCondition = transportSqlCondition;
     } else if (filter === 'testimonies') {
       feedbackCondition = `
         (
@@ -287,18 +295,13 @@ export async function GET(request) {
       recentFeedbacks: recentFeedbacks.map(f => {
         const meta = f.lead_metadata || {};
         const answers = Array.isArray(f.next_steps_confirmed) ? f.next_steps_confirmed : [];
-        const optedToServe = answers.some(a => {
-          const l = a.toLowerCase();
-          return (l.includes('volunteer') || l.includes('serve')) && l.includes('yes');
-        });
-        const isAttending = answers.some(a => {
-          const l = a.toLowerCase();
-          return l.includes('attend') && l.includes('yes');
-        });
-        const needsTransport = answers.some(a => {
-          const l = a.toLowerCase();
-          return (l.includes('bus') || l.includes('transport')) && l.includes('yes');
-        });
+        const optedToServe = answers.some(a => VOLUNTEER_JS_RE.test(a) && YES_JS_RE.test(a));
+        const isAttending = answers.some(a =>
+          (hasExplicitAttendQuestion ? ATTEND_JS_RE.test(a) : ATTEND_FALLBACK_JS_RE.test(a)) &&
+          !ATTEND_EXCLUDE_JS_RE.test(a) &&
+          YES_JS_RE.test(a)
+        );
+        const needsTransport = answers.some(a => TRANSPORT_JS_RE.test(a) && YES_JS_RE.test(a));
 
         return {
           callId: f.call_id,

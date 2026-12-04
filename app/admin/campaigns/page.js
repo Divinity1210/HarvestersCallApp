@@ -10,7 +10,7 @@ import CampaignEmailBlastModal from '@/components/CampaignEmailBlastModal';
 import { RETRYABLE_STATUSES, DEFAULT_REQUEUE, outcomeLabel } from '@/lib/leadOutcomes';
 
 export default function CampaignsPage() {
-  const { isSuperAdmin } = useAuth();
+  const { isAdmin } = useAuth();
   const [campaigns, setCampaigns] = useState([]);
   const [campaignStats, setCampaignStats] = useState({});
   const [loading, setLoading] = useState(true);
@@ -419,7 +419,7 @@ export default function CampaignsPage() {
               <CampaignProgress stats={campaignStats[campaign.id]} />
 
               <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-4)', borderTop: '1px solid var(--border-subtle)', paddingTop: 'var(--space-3)', flexWrap: 'wrap' }}>
-                {isSuperAdmin && (
+                {isAdmin && (
                   <a
                     href={`/agent/stats?campaignId=${campaign.id}`}
                     className="btn btn-secondary btn-sm"
